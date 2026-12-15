@@ -2,32 +2,77 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <title>TP-7 MIDI</title>
-    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎛️</text></svg>">
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='15' fill='%23ff7039'/><circle cx='16' cy='16' r='5' fill='%23191919'/><path d='M16 3v6' stroke='%23191919' stroke-width='3'/></svg>">
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
     <div class="container">
+        <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+            <symbol id="rew" viewBox="0 0 24 24"><path d="M19 3 4 12l15 9z"/></symbol>
+            <symbol id="stop" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="1.5"/></symbol>
+            <symbol id="play" viewBox="0 0 24 24"><path d="M5 3v18l15-9z"/></symbol>
+            <symbol id="fast-rew" viewBox="0 0 24 24"><path d="M12 4 1 12l11 8zm11 0-11 8 11 8z"/></symbol>
+            <symbol id="fast-fwd" viewBox="0 0 24 24"><path d="M1 4v16l11-8zm11 0v16l11-8z"/></symbol>
+        </svg>
         <header>
-            <h1><span>TP-7</span> MIDI Controller</h1>
-            <p class="subtitle">USB & Bluetooth MIDI controller for Teenage Engineering TP-7</p>
+            <h1>
+                <svg viewBox="0 0 32 32" aria-hidden="true">
+                    <circle cx="16" cy="16" r="15" fill="currentColor"/>
+                    <circle cx="16" cy="16" r="5" fill="var(--bg)"/>
+                    <path d="M16 3v6" stroke="var(--bg)" stroke-width="3"/>
+                </svg>
+                TP-7 <span>MIDI</span>
+            </h1>
+            <div class="transport-dock">
+                <a class="destination" href="#section-connection" title="Go to connection">
+                    <span class="status-dot"></span><span id="control-destination" role="status">Offline</span>
+                </a>
+                <div class="transport-buttons" role="group" aria-label="Transport">
+                    <button class="transport-btn" id="btn-super-rew" data-speed="0" title="Fast rewind" aria-label="Fast rewind">
+                        <svg aria-hidden="true"><use href="#fast-rew"/></svg>
+                    </button>
+                    <button class="transport-btn" id="btn-rew" data-speed="60" title="Rewind" aria-label="Rewind">
+                        <svg aria-hidden="true"><use href="#rew"/></svg>
+                    </button>
+                    <button class="transport-btn active" id="btn-stop" data-speed="64" title="Stop" aria-label="Stop">
+                        <svg aria-hidden="true"><use href="#stop"/></svg>
+                    </button>
+                    <button class="transport-btn" id="btn-play" data-speed="68" title="Play" aria-label="Play">
+                        <svg aria-hidden="true"><use href="#play"/></svg>
+                        <span class="double-speed" aria-hidden="true">2×</span>
+                    </button>
+                    <button class="transport-btn" id="btn-super-fwd" data-speed="127" title="Fast forward" aria-label="Fast forward">
+                        <svg aria-hidden="true"><use href="#fast-fwd"/></svg>
+                    </button>
+                </div>
+            </div>
             <div class="header-buttons">
-                <button id="hotkey-btn" class="hotkey-toggle" title="Keyboard Shortcuts">⌨️ Keys</button>
-                <button id="edit-layout-toggle" class="edit-toggle">✏️ Layout</button>
-                <button id="clear-state-btn" class="hotkey-toggle" title="Clear saved state">🗑️ Reset</button>
+                <button id="hotkey-btn" title="Keyboard shortcuts" aria-haspopup="dialog">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M5 9h2m2 0h2m2 0h2m2 0h2M5 12h2m2 0h2m2 0h2m2 0h2M8 15h8"/></svg>
+                    Keys
+                </button>
+                <button id="edit-layout-toggle" aria-pressed="false">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M11 10v10"/></svg>
+                    <span>Layout</span>
+                </button>
+                <button id="clear-state-btn" title="Reset saved controls and layout" aria-label="Reset saved controls and layout">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 1 1 1 7M4 4v6h6"/></svg>
+                    <span>Reset</span>
+                </button>
             </div>
         </header>
 
         <!-- Hotkey Popup -->
-        <div id="hotkey-popup" class="hotkey-popup" style="display: none;">
+        <dialog id="hotkey-popup" aria-labelledby="hotkey-title">
             <div class="hotkey-content">
-                <h3>Keyboard Shortcuts</h3>
+                <h3 id="hotkey-title">Keyboard shortcuts</h3>
                 <div class="hotkey-grid">
                     <div class="hotkey-section">
                         <h4>Cues</h4>
                         <div class="hotkey-row"><kbd>`</kbd> <kbd>0</kbd> Cue 0</div>
-                        <div class="hotkey-row"><kbd>1</kbd>-<kbd>9</kbd> Cue 1-9</div>
+                        <div class="hotkey-row"><kbd>1</kbd>-<kbd>9</kbd> Cues 1–9 (if visible)</div>
                         <div class="hotkey-row"><kbd>C</kbd> Toggle Cue Rec</div>
                     </div>
                     <div class="hotkey-section">
@@ -41,231 +86,114 @@
                         <div class="hotkey-row"><kbd>Space</kbd> Play/Stop</div>
                     </div>
                 </div>
-                <button id="hotkey-close">Close</button>
+                <button class="primary" id="hotkey-close">Close</button>
             </div>
-        </div>
+        </dialog>
 
-        <div id="dismiss-midi-not-supported" class="not-supported dismissible" style="display: none;">
-            <button class="dismiss-btn" title="Dismiss">✕</button>
-            <h2>Web MIDI Not Supported</h2>
-            <p>Your browser doesn't support USB MIDI. Try <strong>Bluetooth</strong> tab instead!</p>
-            <p><strong>iOS users:</strong> Use <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" style="color: var(--accent);">Bluefy Browser</a> for Bluetooth MIDI support.</p>
-        </div>
-
-        <div id="app">
-            <!-- Global State Warning -->
-            <div id="dismiss-global-state" class="info-box dismissible">
-                <span class="icon">ℹ️</span>
-                <span>All states are LOCAL only. TP-7 doesn't report state via MIDI - UI may not match device after reconnection or physical interaction.</span>
-                <button class="dismiss-btn" title="Dismiss">✕</button>
-            </div>
-
-            <!-- Connection -->
-            <div id="section-connection" class="section">
+        <main id="app">
+            <section id="section-connection" class="section wide" aria-label="Connection">
                 <h2>Connection</h2>
-                <div class="connection-tabs">
-                    <button class="conn-tab active" data-tab="usb">USB-C</button>
-                    <button class="conn-tab" data-tab="ble">Bluetooth</button>
+                <div class="connection-tabs" role="group" aria-label="Connection options">
+                    <button class="conn-tab active" data-tab="usb" aria-pressed="true">USB-C</button>
+                    <button class="conn-tab" data-tab="ble" aria-pressed="false">Bluetooth</button>
                 </div>
                 <div class="connection-row" id="usb-connection">
-                    <div id="status" class="disconnected">
+                    <div id="status" class="disconnected" role="status">
                         <span class="status-dot"></span>
                         <span id="status-text">Disconnected</span>
                     </div>
-                    <select id="midi-output">
-                        <option value="">Select MIDI Output...</option>
-                    </select>
-                    <button id="connect-btn" class="primary">Connect</button>
-                    <button id="refresh-btn">Refresh</button>
+                    <div class="usb-actions">
+                        <select id="midi-output" aria-label="MIDI output">
+                            <option value="">Select output</option>
+                        </select>
+                        <button id="connect-btn" class="primary">Connect</button>
+                        <button id="refresh-btn" title="Refresh MIDI outputs" aria-label="Refresh MIDI outputs">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 10a8 8 0 0 1 15-2l1 2m0-6v6h-6M20 14a8 8 0 0 1-15 2l-1-2m0 6v-6h6"/></svg>
+                            <span>Refresh</span>
+                        </button>
+                    </div>
                 </div>
-                <div class="connection-row" id="ble-connection" style="display: none;">
-                    <div id="ble-status" class="disconnected">
+                <div class="connection-row" id="ble-connection" hidden>
+                    <div id="ble-status" class="disconnected" role="status">
                         <span class="status-dot"></span>
                         <span id="ble-status-text">Disconnected</span>
                     </div>
                     <button id="ble-connect-btn" class="primary">Connect via Bluetooth</button>
                     <button id="ble-disconnect-btn" style="display: none;">Disconnect</button>
                 </div>
-                <div id="ble-not-supported" class="warning-box" style="display: none;">
-                    <span class="icon">⚠️</span>
-                    <span>
-                        <strong>Web Bluetooth not supported in this browser.</strong><br>
-                        <strong>Android/Desktop:</strong> Use Chrome or Edge.<br>
-                        <strong>iOS:</strong> Download <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" style="color: var(--accent);">Bluefy Browser</a> from App Store - it's the ONLY way to use Web Bluetooth on iOS!
-                    </span>
+                <div id="dismiss-midi-not-supported" class="warning-box dismissible" hidden>
+                    <span>USB MIDI is unavailable in this browser. Try the Bluetooth tab or use Chrome or Edge.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss USB tip">×</button>
                 </div>
-            </div>
+                <div id="ble-not-supported" class="warning-box" hidden>
+                    <span>Web Bluetooth is unavailable. On iOS, open this page in
+                        <a href="https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055" target="_blank" rel="noopener">Bluefy</a>
+                        or enable <a href="https://apps.apple.com/tt/app/beacio/id6761301368" target="_blank" rel="noopener">beacio</a>
+                        in Safari and reload. On Android or desktop, try Chrome or Edge.</span>
+                </div>
+                <div id="dismiss-global-state" class="info-box dismissible">
+                    <span>Local values only. Connecting sends nothing. Check the TP-7 after changing tracks or reconnecting.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss connection tip">×</button>
+                </div>
+            </section>
 
-            <!-- Cue Markers -->
-            <div id="section-cue" class="section">
-                <h2>Cue Markers <small>Note On/Off</small></h2>
-                <div id="dismiss-cue-required" class="warning-box dismissible">
-                    <span class="icon">⚠️</span>
-                    <span><strong>Required:</strong> Set MIDI-CUE in TP-7 settings for cue markers to work!</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
-                <div id="dismiss-cue-clear" class="info-box dismissible">
-                    <span class="icon">ℹ️</span>
-                    <span><strong>No MIDI way to clear cues!</strong> To clear cue markers on TP-7, you must change the track manually on the device. "Clear UI" only clears the local UI state.</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
+            <section id="section-cue" class="section">
+                <h2>Cue markers</h2>
+                <details class="cue-help">
+                    <summary>How to enable MIDI Cue</summary>
+                    <p>Hold MODE, turn the reel to MIDI, press + and turn to CUE. Press MODE to exit.</p>
+                    <p>Choose Rec and tap a pad at the desired position. Choose Off, then hold the same pad to recall it. An empty pad has nothing to play.</p>
+                </details>
                 <div class="cue-controls">
-                    <div class="cue-rec-toggle">
-                        <span class="label">Cue Rec Mode (CC 16)</span>
-                        <div class="toggle-group">
-                            <button class="toggle-btn active" id="cue-rec-off">Off</button>
-                            <button class="toggle-btn" id="cue-rec-on">⏺ Rec</button>
-                        </div>
+                    <span id="cue-label">Cue Rec</span>
+                    <div class="toggle-group" role="group" aria-labelledby="cue-label">
+                        <button class="toggle-btn active" id="cue-rec-off" aria-pressed="true">Off</button>
+                        <button class="toggle-btn" id="cue-rec-on" aria-pressed="false">Rec</button>
                     </div>
-                    <div class="cue-actions">
-                        <button id="cue-clear-all" title="Clears UI only! Change track on TP-7 to clear actual cues">🗑️ Clear UI</button>
-                    </div>
+                    <button id="cue-clear-all" title="Clear the cue dots in this browser">Clear dots</button>
                 </div>
+                <p id="cue-status" role="status">Connect a TP-7 to use the pads.</p>
+                <div class="cue-grid" id="cue-grid" role="group" aria-label="Cue pads"></div>
                 <div class="cue-count-control">
-                    <label>Cue count:</label>
-                    <input type="number" id="cue-count" value="8" min="8" max="128" step="8">
+                    <label for="cue-count">Visible pads</label>
+                    <input type="number" id="cue-count" value="8" min="8" max="128" step="8" inputmode="numeric">
                     <button id="cue-count-apply">Apply</button>
                 </div>
-                <div class="cue-grid" id="cue-grid">
-                    <!-- Generated by JS -->
+                <div id="dismiss-cue-clear" class="info-box dismissible">
+                    <span>After changing tracks on the TP-7, tap Clear dots. This keeps the saved markers on the recorder.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss cue tip">×</button>
                 </div>
-            </div>
-
-            <!-- Loop Control -->
-            <div id="section-loop" class="section">
-                <h2>Loop Control <small>CC 17</small></h2>
-                <div class="control-grid">
-                    <div class="control-group">
-                        <label>Loop Mode</label>
-                        <div class="toggle-group" id="loop-toggle">
-                            <button class="toggle-btn" data-loop="0" id="loop-off">Off</button>
-                            <button class="toggle-btn" data-loop="1" id="loop-in">In</button>
-                            <button class="toggle-btn" data-loop="2" id="loop-out">Out</button>
-                        </div>
-                        <div class="loop-status idle" id="loop-status">No loop set</div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Playback Speed (Pitch Bend) -->
-            <div id="section-pitch" class="section">
-                <h2>Playback Speed <small>Pitch Bend</small></h2>
-                <div id="dismiss-pitch-info" class="info-box dismissible">
-                    <span class="icon">ℹ️</span>
-                    <span><strong>1 of 3 speed controls.</strong> Internal multiplier via MIDI. Only during playback. NOT visible on TP-7. (Other 2: SPD on screen - no MIDI access!, Rocker below)</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
-                <div class="control-grid">
-                    <div class="control-group" style="grid-column: 1 / -1;">
-                        <label>Speed Multiplier (applies to current transport)</label>
-                        <div class="speed-display">
-                            <span class="speed-multiplier" id="speed-multiplier">x1.00</span>
-                            <span class="speed-pitch" id="pitch-value">(pitch: 0)</span>
-                        </div>
-                        <div class="pitch-bend-container">
-                            <div class="scale-with-ticks pitch-scale" id="pitch-scale">
-                                <span data-pitch="-8192" style="left: 0%">x0.25</span>
-                                <span data-pitch="-5461" style="left: 16.7%">x0.5</span>
-                                <span data-pitch="-2731" style="left: 33.3%">x0.75</span>
-                                <span data-pitch="0" style="left: 50%" class="center-mark">x1</span>
-                                <span data-pitch="4096" style="left: 75%">x1.5</span>
-                                <span data-pitch="8191" style="left: 100%">x2</span>
-                            </div>
-                            <input type="range" id="pitch-bend" min="-8192" max="8191" value="0" class="pitch-bend-slider">
-                        </div>
-                        <div class="pitch-buttons">
-                            <button class="pitch-preset" data-pitch="-8192">x0.25</button>
-                            <button class="pitch-preset" data-pitch="-5461">x0.5</button>
-                            <button class="pitch-preset" data-pitch="0">x1</button>
-                            <button class="pitch-preset" data-pitch="4096">x1.5</button>
-                            <button class="pitch-preset" data-pitch="8191">x2</button>
-                        </div>
-                        <div class="manual-input">
-                            <label>Manual pitch:</label>
-                            <input type="number" id="pitch-manual" min="-8192" max="8191" value="0" style="width: 80px;">
-                            <button id="pitch-manual-apply">Set</button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Mixer -->
-            <div id="section-mixer" class="section">
-                <h2>Track Mixer <small>CC 7 / CC 120</small> <button id="mixer-send-all" class="small-btn" title="Send all fader values to TP-7">📤 Send All</button> <button id="mixer-reset" class="small-btn" title="Reset all faders to 100% and unmute">🔄 Reset</button></h2>
-                <div id="dismiss-mixer-info" class="info-box dismissible">
-                    <span class="icon">ℹ️</span>
-                    <span><strong>6 stereo tracks</strong> controllable via MIDI. USB only outputs tracks 1-3, but TP-7 can mix all 6 internally.</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
-                <div id="dismiss-mixer-warning" class="warning-box dismissible">
-                    <span class="icon">⚠️</span>
-                    <span><strong>Resets on track change!</strong> Mixer levels and mutes reset when track is changed via cue or loop.</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
-                <div class="channel-strips" id="channel-strips">
-                    <!-- Generated by JS -->
-                </div>
-            </div>
+            </section>
 
             <!-- Rocker -->
-            <div id="section-rocker" class="section">
-                <h2>
-                    Rocker <small>CC 18</small>
-                    <span id="transport-state" class="transport-state stopped">Stopped</span>
+            <section id="section-rocker" class="section">
+                <h2>Rocker <small>CC 18</small>
+                    <span id="transport-state" class="transport-state stopped">Stop</span>
                 </h2>
-                <div id="dismiss-rocker-info" class="info-box dismissible">
-                    <span class="icon">ℹ️</span>
-                    <span><strong>1 of 3 speed controls.</strong> Emulates physical rocker. Works with AND without Play. NOT the SPD on screen!</span>
-                    <button class="dismiss-btn" title="Dismiss">✕</button>
-                </div>
                 <div class="playmode-compensation">
-                    <label>
-                        <input type="checkbox" id="playmode-comp">
-                        <span>Playback Mode</span>
+                    <label class="switch-row">
+                        <input type="checkbox" id="playmode-comp" aria-describedby="playmode-help">
+                        <span>Playback mode</span>
                     </label>
-                    <small>Enable when tape is playing (via Cue or physical Play) to fix stop and speed control</small>
+                    <p id="playmode-help"></p>
                 </div>
-                <div class="transport-buttons">
-                    <button class="transport-btn" id="btn-super-rew" data-speed="0" title="Super Fast Rewind">
-                        <span class="icon">⏪</span>
-                        <span class="label">Fast</span>
-                    </button>
-                    <button class="transport-btn" id="btn-rew" data-speed="60" title="Rewind x1">
-                        <span class="icon">◀️</span>
-                        <span class="label">Rew</span>
-                    </button>
-                    <button class="transport-btn active" id="btn-stop" data-speed="64" title="Stop">
-                        <span class="icon">⏹️</span>
-                        <span class="label">Stop</span>
-                    </button>
-                    <button class="transport-btn" id="btn-play" data-speed="68" title="Play x1">
-                        <span class="icon">▶️</span>
-                        <span class="label">Play</span>
-                    </button>
-                    <button class="transport-btn" id="btn-super-fwd" data-speed="127" title="Super Fast Forward">
-                        <span class="icon">⏩</span>
-                        <span class="label">Fast</span>
-                    </button>
-                </div>
-
                 <!-- Speed Slider -->
                 <div class="transport-slider-container">
-                    <label>Rocker Speed</label>
                     <div class="speed-display">
                         <span class="speed-multiplier" id="rocker-state">0x</span>
                         <span class="speed-pitch" id="speed-value">(MIDI value: 64)</span>
                     </div>
                     <div class="slider-with-markers">
                         <div class="scale-with-ticks rocker-scale" id="rocker-scale">
-                            <span data-val="0">-16x</span>
-                            <span data-val="48">-4x</span>
-                            <span data-val="60">-1x</span>
-                            <span data-val="64" class="center-mark">0</span>
-                            <span data-val="68">+1x</span>
-                            <span data-val="80">+4x</span>
-                            <span data-val="127">+16x</span>
+                            <button data-val="0">-16x</button>
+                            <button data-val="48">-4x</button>
+                            <button data-val="60">-1x</button>
+                            <button data-val="64">0</button>
+                            <button data-val="68">+1x</button>
+                            <button data-val="80">+4x</button>
+                            <button data-val="127">+15.75x</button>
                         </div>
-                        <input type="range" id="speed-slider" min="0" max="100" value="50" step="0.1">
+                        <input type="range" id="speed-slider" aria-label="Rocker speed" min="0" max="100" value="50" step="0.1">
                     </div>
                     <div class="pitch-buttons">
                         <button class="rocker-preset" data-val="56">-2x</button>
@@ -275,31 +203,104 @@
                         <button class="rocker-preset" data-val="72">+2x</button>
                     </div>
                     <div class="manual-input rocker-manual">
-                        <label>Manual CC18:</label>
-                        <input type="number" id="rocker-manual" min="0" max="127" value="64">
+                        <label for="rocker-manual">CC 18</label>
+                        <input type="number" id="rocker-manual" min="0" max="127" value="64" inputmode="numeric">
                         <button id="rocker-manual-apply">Set</button>
                     </div>
                 </div>
-            </div>
+                <div id="dismiss-rocker-info" class="info-box dismissible">
+                    <span>The page estimates speed from your settings. The rocker can move the tape even when stopped.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss rocker tip">×</button>
+                </div>
+            </section>
+
+            <section id="section-loop" class="section wide">
+                <h2>Loop <small>CC 17</small></h2>
+                <div class="toggle-group" id="loop-toggle" role="group" aria-label="Loop">
+                    <button class="toggle-btn" id="loop-off">Off <kbd>P</kbd></button>
+                    <button class="toggle-btn" id="loop-in">In <kbd>I</kbd></button>
+                    <button class="toggle-btn" id="loop-out">Out <kbd>O</kbd></button>
+                </div>
+                <div class="loop-status idle" id="loop-status" role="status">Loop state unknown</div>
+            </section>
+
+            <!-- Playback Speed (Pitch Bend) -->
+            <section id="section-pitch" class="section">
+                <h2>Playback speed <small>Pitch bend</small></h2>
+                <div id="dismiss-pitch-info" class="info-box dismissible">
+                    <span>Tap 2× in the transport bar to double the speed and again for 1×. Play resumes at the selected speed. The TP-7’s SPD display is separate.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss tip">×</button>
+                </div>
+                <div class="control-grid">
+                    <div class="control-group">
+                        <div class="speed-display">
+                            <span class="speed-multiplier" id="speed-multiplier">x1.00</span>
+                            <span class="speed-pitch" id="pitch-value">(pitch: 0)</span>
+                        </div>
+                        <div class="pitch-bend-container">
+                            <div class="scale-with-ticks pitch-scale" id="pitch-scale">
+                                <button data-pitch="-8192" style="left: 0%">x0.25</button>
+                                <button data-pitch="-5461" style="left: 16.7%">x0.5</button>
+                                <button data-pitch="-2731" style="left: 33.3%">x0.75</button>
+                                <button data-pitch="0" style="left: 50%">x1</button>
+                                <button data-pitch="4096" style="left: 75%">x1.5</button>
+                                <button data-pitch="8191" style="left: 100%">x2</button>
+                            </div>
+                            <input type="range" id="pitch-bend" aria-label="Playback speed" min="-8192" max="8191" value="0" class="pitch-bend-slider">
+                        </div>
+                        <div class="pitch-buttons">
+                            <button class="pitch-preset" data-pitch="-8192">x0.25</button>
+                            <button class="pitch-preset" data-pitch="-5461">x0.5</button>
+                            <button class="pitch-preset" data-pitch="0">x1</button>
+                            <button class="pitch-preset" data-pitch="4096">x1.5</button>
+                            <button class="pitch-preset" data-pitch="8191">x2</button>
+                        </div>
+                        <div class="manual-input">
+                            <label for="pitch-manual">Pitch bend</label>
+                            <input type="number" id="pitch-manual" min="-8192" max="8191" value="0">
+                            <button id="pitch-manual-apply">Set</button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <!-- Mixer -->
+            <section id="section-mixer" class="section">
+                <h2>Track mixer <small>CC 7 / 120</small></h2>
+                <div class="mixer-actions">
+                    <button id="mixer-send-all" title="Send all faders and mutes to the TP-7">Send all</button>
+                    <button id="mixer-reset" title="Set every fader to 100% and unmute all tracks">Reset mix</button>
+                </div>
+                <div id="dismiss-mixer-info" class="info-box dismissible">
+                    <span>The TP-7 mixes all six stereo tracks. USB outputs tracks 1–3.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss tip">×</button>
+                </div>
+                <div id="dismiss-mixer-warning" class="warning-box dismissible">
+                    <span>Changing tracks via cue or loop resets levels and mutes.</span>
+                    <button class="dismiss-btn" aria-label="Dismiss tip">×</button>
+                </div>
+                <div class="channel-strips" id="channel-strips">
+                    <!-- Generated by JS -->
+                </div>
+            </section>
 
             <!-- Input Gain -->
-            <div id="section-gain" class="section">
-                <h2>Input Gain <small>CC 9</small></h2>
+            <section id="section-gain" class="section wide">
+                <h2>Input gain <small>CC 9</small></h2>
                 <div class="control-grid" id="gain-controls">
                     <!-- Generated by JS -->
                 </div>
-            </div>
+            </section>
 
             <!-- MIDI Log -->
-            <div id="section-log" class="section">
-                <h2>MIDI Log</h2>
+            <section id="section-log" class="section wide">
+                <h2>MIDI log</h2>
                 <div id="log"></div>
-            </div>
-        </div>
+            </section>
+        </main>
 
         <footer>
-            <p>TP-7 MIDI Controller | Based on firmware 1.1.11 |
-               <a href="https://teenage.engineering/guides/tp-7" target="_blank">Official Docs</a></p>
+            <p>TP-7 MIDI Controller · <a href="https://teenage.engineering/guides/tp-7" target="_blank">Official manual</a></p>
         </footer>
     </div>
 
