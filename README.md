@@ -10,10 +10,24 @@ Works on phones, tablets, and computers - right in your browser.
 
 ## How to Use
 
+The page uses [standard TP-7 MIDI controls](https://teenage.engineering/guides/tp-7) for cue pads, pitch bend, rocker, loops and mixer.
+
 1. Open the app in your browser
 2. Connect your TP-7 via USB or Bluetooth
 3. Tap "Connect" and select your device
 4. Control playback, recording, cue points, loops, and more
+
+### Playback speed
+
+Match **Playback mode** to the recorder. Leave it off after pressing the physical Stop button. The center position (CC 18 = 64) releases the rocker. If the recorder is playing, centering the rocker lets playback continue. The switch changes the browser controls and pitch compensation. The page cannot read the recorder’s Play state.
+
+Start playback on the TP-7, then enable **Playback mode** under Rocker. Tap **2×** in the transport bar to request double speed. Tap it again for 1×. The **Playback speed** presets and the bar use the same pitch bend. Stop holds the tape with a temporary bend. Choose a speed while stopped and press Play to use it. The recorder’s SPD display can stay at 1×.
+
+### Cue markers
+
+Hold **MODE** on the recorder, turn the reel to **MIDI**, press **+**, select **CUE** and exit with **MODE**. Choose **Rec** in the browser and tap a pad at the desired position. Choose **Off** and hold that pad to recall the marker. An empty pad has nothing to recall.
+
+**Visible pads** sets the grid size. Dots represent local requests. After changing tracks on the recorder, tap **Clear dots**. This leaves the saved markers intact.
 
 ---
 
@@ -31,25 +45,24 @@ Browser support is uneven — check compatibility here:
 #### Quick compatibility (TP7-MIDI)
 | Platform | Bluetooth (Web Bluetooth / BLE) | USB (Web MIDI) |
 |---|---:|---:|
-| **iOS (Safari/Chrome/Edge/Firefox)** | ❌ | ❌ |
-| **iOS (Bluefy)** | ✅ (BLE only) | ❌ |
+| **iOS (Safari without extensions, Chrome, Edge, Firefox)** | ❌ | ❌ |
+| **iOS ([Bluefy](https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055))** | ✅ (BLE only) | ❌ |
+| **iOS (Safari + [beacio](https://apps.apple.com/tt/app/beacio/id6761301368))** | Web Bluetooth via extension, TP-7 untested | ❌ |
 | **Android (Chrome/Edge/Samsung Internet/Opera)** | ✅ | ✅ |
 | **Android (Firefox)** | ❌ | ❌ |
 | **macOS / Windows / Linux (Chrome/Edge/Opera)** | ✅ | ✅ |
 | **macOS / Windows / Linux (Firefox)** | ❌ | ✅ (desktop only) |
-| **macOS / iOS (Safari)** | ❌ | ❌ |
+| **macOS (Safari without extensions)** | ❌ | ❌ |
 | **Brave (desktop)** | ⚠️ *usually OFF by default* | ⚠️ *sometimes broken/disabled* |
 
 ---
 
-#### iOS (iPhone / iPad) limitations — why only **Bluefy** works
-- **Safari on iOS does not support Web Bluetooth** and **does not support Web MIDI**:
-  - Web Bluetooth: https://caniuse.com/web-bluetooth
-  - Web MIDI: https://caniuse.com/midi
-- **All iOS browsers that are “Safari under the hood”** (Chrome/Edge/Firefox on iOS) inherit the same limitations.
-- **Bluefy** is a special iOS browser that implements **Web BLE** so it can do **Bluetooth (BLE)** in-browser:
-  - App Store: https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055
-- **USB/MIDI on iOS:** not possible in the browser (no Web MIDI support on iOS).
+#### Bluetooth on iPhone and iPad
+
+- **[Bluefy](https://apps.apple.com/us/app/bluefy-web-ble-browser/id1492822055)** — open the controller in the Bluefy browser.
+- **[beacio](https://apps.apple.com/tt/app/beacio/id6761301368)** — install the app, enable its Safari extension and allow access to the controller site. Open the HTTPS page in a regular Safari tab and reload it. [Setup guide](https://beacio.com/setup). This option still needs testing with a TP-7.
+
+Choose **Bluetooth** in the controller and tap **Connect via Bluetooth**. Both options use Bluetooth LE. USB requires [Web MIDI](https://caniuse.com/midi), which these options do not add.
 
 ---
 
@@ -178,9 +191,9 @@ These are TP-7 firmware limitations discovered through MIDI experimentation:
 | **No state feedback** | TP-7 never reports its state via MIDI. You cannot query transport, loop, or cue states. UI may become out of sync after reconnection or physical interaction. |
 | **Controller Mode is separate** | TP-7 only sends button events (CC 20-27) in Controller Mode, which is mutually exclusive with receiving MIDI commands. You cannot control AND receive events simultaneously. |
 | **No stop during playback** | In playback mode (after Play or Cue trigger), CC18 value 64 no longer stops. Stop point shifts between 60-61. To stop: set CC18=60 AND Pitch Bend=+708. |
-| **SPD/Pitch Bend disconnect** | The Pitch Bend speed multiplier and SPD on screen SHOULD be the same control, but they're completely separate. Pitch Bend changes are NOT visible on TP-7 display. Likely a firmware bug. |
+| **Pitch bend display** | Pitch bend changes playback speed. During testing on 1.1.11, the recorder retained its panel SPD value. The browser displays the bend it sends. |
 | **Recording via MIDI is useless** | CC14 arms recording, but you can't control playback in record mode via MIDI (only rocker emulation works). Use physical controls for recording. |
-| **No MIDI way to clear cues** | To clear cue markers on TP-7, you must change the track manually on the device. |
+| **Cue deletion** | Clear dots only removes local indicators. On the TP-7, hold Record and press minus to delete the current cue, or hold both to delete all cues. |
 | **MIDI-CUE setting required** | You must enable MIDI-CUE in TP-7 settings for cue markers to work via MIDI. |
 | **Loop is a state machine** | CC17 must follow sequence: Off(0) → In(1) → Out(2) → Off(0). Can't set Out without In first. Can't change points while loop is active. |
 

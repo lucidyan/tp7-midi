@@ -3,15 +3,17 @@
 // =====================================================================
 
 let midiOutput = null;
-let midiInput = null;
 let midiAccess = null;
+let lastUsbId = null;
+let usbChoiceVersion = 0;
 
 // BLE MIDI
 const BLE_MIDI_SERVICE = '03b80e5a-ede8-4b33-a751-6ce34ec4c700';
 const BLE_MIDI_CHARACTERISTIC = '7772e5db-3868-4112-a1a9-f2669d106bf3';
 let bleDevice = null;
-let bleMidiCharacteristic = null;
+let bleOutput = null;
 let connectionType = null; // 'usb' or 'ble'
+const heldCues = new Map();
 
 // =====================================================================
 // Constants
@@ -70,15 +72,18 @@ const state = {
     cueCount: TP7.CUE_MIN,
 };
 
-// Check Web MIDI support (for USB tab)
-if (!navigator.requestMIDIAccess) {
-    // Don't hide app - BLE might still work
-    document.getElementById('dismiss-midi-not-supported').style.display = 'block';
-}
-
-// Check Web Bluetooth support (for BLE tab)
-if (!navigator.bluetooth) {
-    document.getElementById('ble-not-supported').style.display = 'block';
+// The selected tab only configures a connection. It need not be the active output.
+function showConnectionTab(type) {
+    const usb = type === 'usb';
+    for (const tab of document.querySelectorAll('.conn-tab')) {
+        const active = tab.dataset.tab === type;
+        tab.classList.toggle('active', active);
+        tab.setAttribute('aria-pressed', active);
+    }
+    document.getElementById('usb-connection').hidden = !usb || !navigator.requestMIDIAccess;
+    document.getElementById('ble-connection').hidden = usb || !navigator.bluetooth;
+    document.getElementById('dismiss-midi-not-supported').hidden = !usb || !!navigator.requestMIDIAccess;
+    document.getElementById('ble-not-supported').hidden = usb || !!navigator.bluetooth;
 }
 
 // =====================================================================
@@ -86,36 +91,34 @@ if (!navigator.bluetooth) {
 // =====================================================================
 
 // Send raw MIDI bytes - works with both USB and BLE
-function sendMidi(bytes) {
-    if (connectionType === 'ble' && bleMidiCharacteristic) {
+function currentOutput() {
+    return connectionType === 'ble' ? bleOutput : connectionType === 'usb' ? midiOutput : null;
+}
+
+function sendMidi(bytes, output = currentOutput()) {
+    if (!output || output.state === 'disconnected') return false;
+    if (output.characteristic) {
         // BLE MIDI format: header + timestamp + midi bytes
         const timestamp = Date.now() & 0x1FFF;
         const header = 0x80 | ((timestamp >> 7) & 0x3F);
         const timestampLow = 0x80 | (timestamp & 0x7F);
         const packet = new Uint8Array([header, timestampLow, ...bytes]);
-        bleMidiCharacteristic.writeValueWithoutResponse(packet);
-        return true;
-    } else if (connectionType === 'usb' && midiOutput) {
-        midiOutput.send(bytes);
+        // GATT permits one pending write. Never deliver old clicks to a new port.
+        output.writes = output.writes.then(() => {
+            if (output.state !== 'disconnected') {
+                return output.characteristic.writeValueWithoutResponse(packet);
+            }
+        }).catch(err => log('Bluetooth write failed — ' + err.message));
         return true;
     }
-    return false;
+    output.send(bytes);
+    return true;
 }
 
 function sendCC(cc, value, channel = 1) {
     const status = 0xB0 | (channel - 1);
     if (sendMidi([status, cc, Math.min(MIDI.MAX, Math.max(MIDI.MIN, value))])) {
         log(`CC ${cc} = ${value} (ch ${channel})`);
-    }
-}
-
-function sendNote(note, velocity = 100, channel = 1) {
-    const noteOn = 0x90 | (channel - 1);
-    const noteOff = 0x80 | (channel - 1);
-    // Send both immediately - TP-7 just needs the trigger
-    if (sendMidi([noteOn, note, velocity])) {
-        sendMidi([noteOff, note, 0]);
-        log(`Cue ${note}`);
     }
 }
 
@@ -129,41 +132,14 @@ function sendPitchBend(value, channel = 1) {
     }
 }
 
-function sendAllState() {
-    log('Sending all state to device...');
-
-    // Send mixer state (6 stereo tracks)
-    document.querySelectorAll('.channel-strip').forEach((strip, i) => {
-        const track = i + 1;
-        const slider = strip.querySelector('.vol-slider');
-        const muteBtn = strip.querySelector('.mute-btn');
-        const muted = muteBtn.classList.contains('active');
-        sendCC(TP7.CC_VOLUME, parseInt(slider.value), track);
-        sendCC(TP7.CC_MUTE, muted ? MIDI.ON : MIDI.OFF, track);
-    });
-
-    // Send input gains
-    document.querySelectorAll('.gain-slider').forEach((slider, i) => {
-        sendCC(TP7.CC_GAIN, parseInt(slider.value), i + 1);
-    });
-
-    // Send pitch bend
-    const pitchValue = parseInt(document.getElementById('pitch-bend').value);
-    sendPitchBend(pitchValue);
-
-    // Send transport/rocker state
-    sendCC(TP7.CC_TRANSPORT, state.transport);
-
-    // Loop state NOT sent on reconnect - In/Out are position markers,
-    // we don't have the actual positions saved, only UI state.
-    // Reset UI to match unknown device state.
-    state.loopState = 'off';
-    updateLoopState('off');
-
-    // Send cue rec mode
-    sendCC(TP7.CC_CUE_REC, state.cueRecMode ? MIDI.ON : MIDI.OFF);
-
-    log('All state sent');
+// Saved values are local hints. Reopening a port must never change the mix.
+function selectTransport(type) {
+    connectionType = type;
+    updateLoopState('unknown');
+    updateCueStatus();
+    document.querySelector('.destination').classList.toggle('online', !!type);
+    document.getElementById('control-destination').textContent = type === 'ble'
+        ? 'Bluetooth' : type === 'usb' ? 'USB' : 'Offline';
 }
 
 // =====================================================================
@@ -175,7 +151,12 @@ function log(msg) {
     const time = new Date().toLocaleTimeString();
     const entry = document.createElement('div');
     entry.className = 'entry';
-    entry.innerHTML = `<span class="time">${time}</span><span class="msg">${msg}</span>`;
+    for (const [name, value] of [['time', time], ['msg', msg]]) {
+        const span = document.createElement('span');
+        span.className = name;
+        span.textContent = value;
+        entry.appendChild(span);
+    }
     logEl.insertBefore(entry, logEl.firstChild);
     while (logEl.children.length > 50) {
         logEl.removeChild(logEl.lastChild);
@@ -218,87 +199,79 @@ function ccToSlider(cc) {
     return 100;
 }
 
+function inPlaybackMode() {
+    return document.getElementById('playmode-comp').checked;
+}
+
+// The selected pitch stays in the speed control. Stop/scrub compensation is temporary.
+function selectedPitch() {
+    return document.getElementById('pitch-bend').valueAsNumber;
+}
+
+function pitchLabel(pitch) {
+    const rate = 1 + pitch / MIDI.PITCH_OFFSET * (pitch < 0 ? 0.75 : 1);
+    return `x${rate.toFixed(2)}`;
+}
+
 function updateTransportState(value) {
     state.transport = value;
-
-    document.getElementById('speed-slider').value = ccToSlider(value);
-    document.getElementById('speed-value').textContent = `(MIDI value: ${value})`;
+    const playback = inPlaybackMode();
+    const pitch = selectedPitch();
+    const stop = playback ? TP7.SPEED_REW_1X : TP7.SPEED_STOP;
+    const play = playback ? TP7.SPEED_STOP : TP7.SPEED_FWD_1X;
+    const name = value === stop ? 'Stop' : value === play ? 'Play'
+        : value < stop ? 'Rewind' : 'Forward';
+    const classes = { Stop: 'stopped', Play: 'playing', Rewind: 'rewinding', Forward: 'forwarding' };
+    const status = document.getElementById('transport-state');
+    status.textContent = name;
+    status.className = 'transport-state ' + classes[name];
 
     document.querySelectorAll('.transport-btn[data-speed]').forEach(btn => {
-        btn.classList.toggle('active', parseInt(btn.dataset.speed) === value);
+        const double = playback && btn.id === 'btn-play';
+        const active = double ? pitch === MIDI.PITCH_MAX : Number(btn.dataset.speed) === value;
+        btn.classList.toggle('active', active);
+        if (double) btn.setAttribute('aria-pressed', active);
+        else btn.removeAttribute('aria-pressed');
+    });
+    document.querySelectorAll('#section-rocker [data-val]').forEach(btn => {
+        const active = Number(btn.dataset.val) === value;
+        btn.classList.toggle(btn.matches('.rocker-preset') ? 'active' : 'current', active);
     });
 
-    // Update rocker preset buttons
-    document.querySelectorAll('.rocker-preset').forEach(btn => {
-        btn.classList.toggle('active', parseInt(btn.dataset.val) === value);
-    });
-
-    const stateEl = document.getElementById('transport-state');
-    const rockerStateEl = document.getElementById('rocker-state');
-    let stateName, stateClass, rockerSpeed;
-
-    // Calculate rocker speed multiplier
-    // Formula: speed = (value - SPEED_STOP) / 4
-    // 64 = 0x (stop), 68 = +1x, 60 = -1x, 0 = -16x, 127 = +15.75x
-    const speedMult = (value - TP7.SPEED_STOP) / 4;
-    if (value === TP7.SPEED_STOP) {
-        rockerSpeed = '0x';
-    } else {
-        rockerSpeed = speedMult > 0 ? `+${speedMult.toFixed(2)}x` : `${speedMult.toFixed(2)}x`;
-    }
-
-    if (value === TP7.SPEED_STOP) {
-        stateName = '⏹ Stop';
-        stateClass = 'stopped';
-    } else if (value < TP7.SPEED_STOP) {
-        stateName = '◀ Rew';
-        stateClass = 'rewinding';
-    } else {
-        stateName = '▶ Fwd';
-        stateClass = value === TP7.SPEED_FWD_1X ? 'playing' : 'forwarding';
-    }
-
-    stateEl.textContent = stateName;
-    stateEl.className = 'transport-state ' + stateClass;
-    if (rockerStateEl) rockerStateEl.textContent = rockerSpeed;
+    const offset = (value - TP7.SPEED_STOP) / 4;
+    const rocker = playback ? (value === play ? pitchLabel(pitch) : name)
+        : offset === 0 ? '0x' : (offset > 0 ? '+' : '') + offset.toFixed(2) + 'x';
+    const slider = document.getElementById('speed-slider');
+    slider.value = ccToSlider(value);
+    slider.setAttribute('aria-valuetext', playback ? `${rocker}, CC 18 value ${value}` : rocker);
+    document.getElementById('rocker-state').textContent = rocker;
+    document.getElementById('speed-value').textContent = `CC 18 · ${value}`;
+    document.getElementById('rocker-manual').value = value;
+    document.getElementById('pitch-value').textContent =
+        playback && value !== play ? 'On next Play' : `Pitch · ${pitch}`;
 }
 
 function updatePitchDisplay(pitch) {
-    // PITCH_MIN = x0.25 (slowest), 0 = x1, PITCH_MAX = x2
-    // Asymmetric: negative side 0.25-1, positive side 1-2
-    let multiplier;
-    if (pitch < 0) {
-        multiplier = 1 + (pitch / MIDI.PITCH_OFFSET) * 0.75;
-    } else {
-        multiplier = 1 + (pitch / MIDI.PITCH_OFFSET);
-    }
-    const multiplierStr = `x${multiplier.toFixed(2)}`;
-    document.getElementById('speed-multiplier').textContent = multiplierStr;
-    document.getElementById('pitch-value').textContent = `(pitch: ${pitch})`;
+    document.getElementById('pitch-bend').value = pitch;
+    document.getElementById('pitch-manual').value = pitch;
+    document.getElementById('speed-multiplier').textContent = pitchLabel(pitch);
+    document.getElementById('pitch-bend').setAttribute('aria-valuetext', pitchLabel(pitch));
+    document.querySelectorAll('[data-pitch]').forEach(btn => {
+        const selected = Number(btn.dataset.pitch) === pitch;
+        btn.classList.toggle(btn.matches('.pitch-preset') ? 'active' : 'current', selected);
+        btn.setAttribute('aria-pressed', selected);
+    });
+    updateTransportState(state.transport);
+}
+
+function transportPitch(value) {
+    return inPlaybackMode() && value !== TP7.SPEED_STOP ? TP7.STOP_COMPENSATION_PITCH : selectedPitch();
 }
 
 function setTransport(value) {
-    const playbackMode = document.getElementById('playmode-comp').checked;
     sendCC(TP7.CC_TRANSPORT, value);
-
-    if (playbackMode) {
-        const pitchSlider = document.getElementById('pitch-bend');
-        if (value === TP7.SPEED_STOP) {
-            // "Play" button in playback mode: reset pitch to 0
-            sendPitchBend(MIDI.MIN);
-            pitchSlider.value = MIDI.MIN;
-            document.getElementById('pitch-manual').value = MIDI.MIN;
-            updatePitchDisplay(MIDI.MIN);
-        } else {
-            // Other buttons: add pitch compensation
-            sendPitchBend(TP7.STOP_COMPENSATION_PITCH);
-            pitchSlider.value = TP7.STOP_COMPENSATION_PITCH;
-            document.getElementById('pitch-manual').value = TP7.STOP_COMPENSATION_PITCH;
-            updatePitchDisplay(TP7.STOP_COMPENSATION_PITCH);
-        }
-    }
+    if (inPlaybackMode()) sendPitchBend(transportPitch(value));
     updateTransportState(value);
-    document.getElementById('rocker-manual').value = value;
 }
 
 // =====================================================================
@@ -313,31 +286,34 @@ function updateLoopState(newState) {
     const outBtn = document.getElementById('loop-out');
     const statusEl = document.getElementById('loop-status');
 
+    inBtn.disabled = newState === 'in' || newState === 'out';
+    outBtn.disabled = newState !== 'in';
     // Reset all buttons
     offBtn.className = 'toggle-btn';
     inBtn.className = 'toggle-btn';
     outBtn.className = 'toggle-btn';
 
     switch (newState) {
+        case 'unknown':
+            statusEl.className = 'loop-status idle';
+            statusEl.textContent = 'Loop state unknown';
+            break;
         case 'off':
             offBtn.classList.add('active');
-            // In/Out unlocked, ready to set new loop
             statusEl.className = 'loop-status idle';
             statusEl.textContent = 'No loop set';
             break;
         case 'in':
             inBtn.classList.add('loop-in');
-            // In is locked (already set), Out is available
-            inBtn.classList.add('locked');
             statusEl.className = 'loop-status in-set';
-            statusEl.textContent = '🔶 Loop IN set - click OUT to complete';
+            statusEl.textContent = 'In set. Select Out to finish.';
             break;
         case 'out':
-            inBtn.classList.add('loop-in', 'locked');
-            outBtn.classList.add('loop-out', 'locked');
+            inBtn.classList.add('loop-in');
+            outBtn.classList.add('loop-out');
             // Both locked - only Off can be clicked
             statusEl.className = 'loop-status active';
-            statusEl.textContent = '🔁 Loop active - click OFF to clear';
+            statusEl.textContent = 'Loop active. Select Off to clear.';
             break;
     }
 }
@@ -349,7 +325,7 @@ function handleLoopClick(mode) {
         updateLoopState('off');
     } else if (mode === 1) {
         // In - only allowed when off
-        if (state.loopState === 'off') {
+        if (state.loopState === 'off' || state.loopState === 'unknown') {
             sendCC(TP7.CC_LOOP, 1);
             updateLoopState('in');
         } else {
@@ -381,6 +357,8 @@ function createChannelStrips() {
         const strip = document.createElement('div');
         strip.className = 'channel-strip';
         strip.dataset.channel = track;
+        strip.setAttribute('role', 'group');
+        strip.setAttribute('aria-label', `Track ${track}`);
         strip.innerHTML = `
             <div class="ch-label">Track ${track}</div>
             <div class="ch-value">100%</div>
@@ -393,10 +371,10 @@ function createChannelStrips() {
                     <span>— 0</span>
                 </div>
                 <div class="fader-track">
-                    <input type="range" class="vol-slider" min="0" max="127" value="127">
+                    <input type="range" class="vol-slider" aria-label="Track ${track} volume" aria-orientation="vertical" min="0" max="127" value="127">
                 </div>
             </div>
-            <button class="mute-btn">🔇 Mute</button>
+            <button class="mute-btn">Mute</button>
         `;
         container.appendChild(strip);
 
@@ -413,10 +391,8 @@ function createChannelStrips() {
         muteBtn.addEventListener('click', () => {
             muteBtn.classList.toggle('active');
             const muted = muteBtn.classList.contains('active');
-            muteBtn.textContent = muted ? '🔊 Unmute' : '🔇 Mute';
+            muteBtn.textContent = muted ? 'Unmute' : 'Mute';
             sendCC(TP7.CC_MUTE, muted ? MIDI.ON : MIDI.OFF, track);
-            // Also send fader value to sync volume
-            sendCC(TP7.CC_VOLUME, parseInt(slider.value), track);
         });
     }
 }
@@ -440,7 +416,7 @@ function createGainControls() {
         group.innerHTML = `
             <div class="gain-control">
                 <div class="gain-header">
-                    <label>Input ${input}</label>
+                    <label for="gain-${input}">Input ${input}</label>
                     <span class="gain-value">0dB</span>
                 </div>
                 <div class="gain-slider-container">
@@ -449,7 +425,7 @@ function createGainControls() {
                         <span>21dB</span>
                         <span>42dB</span>
                     </div>
-                    <input type="range" class="gain-slider" data-input="${input}" min="0" max="127" value="0">
+                    <input type="range" id="gain-${input}" class="gain-slider" data-input="${input}" min="0" max="127" value="0">
                 </div>
                 <div class="gain-buttons">
                     <button class="gain-min" data-input="${input}">0dB</button>
@@ -493,27 +469,71 @@ function createGainControls() {
 // Cue Markers
 // =====================================================================
 
+function updateCueStatus() {
+    const online = !!currentOutput();
+    document.getElementById('cue-status').textContent = !online
+        ? 'Connect a TP-7 to use the pads.'
+        : state.cueRecMode ? 'Tap a pad to set or replace its marker.'
+        : 'Hold a pad to recall its saved marker.';
+    document.getElementById('cue-rec-on').disabled = !online;
+    document.getElementById('cue-rec-off').disabled = !online;
+}
+
 function createCueButtons() {
+    releaseCues();
     const grid = document.getElementById('cue-grid');
     grid.innerHTML = '';
 
     for (let i = 0; i < state.cueCount; i++) {
+        // Leave a scrollable strip between banks. A swipe on a pad holds the note.
+        if (i > 0 && i % TP7.CUE_STEP === 0) {
+            const divider = document.createElement('div');
+            divider.className = 'cue-bank';
+            divider.textContent = `Cues ${i}–${i + TP7.CUE_STEP - 1}`;
+            grid.appendChild(divider);
+        }
         const btn = document.createElement('button');
         btn.className = 'cue-btn';
         btn.dataset.note = i;
+        btn.setAttribute('aria-label', `Cue ${i}`);
         btn.innerHTML = `${i}<span class="cue-indicator"></span>`;
 
         if (state.cues.has(i)) {
             btn.classList.add('set');
         }
 
-        btn.addEventListener('click', () => handleCueClick(i, btn));
+        btn.addEventListener('pointerdown', event => {
+            if (event.button !== 0) return;
+            btn.setPointerCapture(event.pointerId);
+            holdCue(event.pointerId, i, btn);
+        });
+        for (const type of ['pointerup', 'pointercancel', 'lostpointercapture']) {
+            btn.addEventListener(type, event => releaseCue(event.pointerId));
+        }
+        // Browsers dispatch a click with zero detail for keyboard or assistive activation.
+        btn.addEventListener('click', event => {
+            if (event.detail !== 0) return;
+            holdCue('click', i, btn);
+            releaseCue('click');
+        });
         grid.appendChild(btn);
     }
 }
 
-function handleCueClick(note, btn) {
-    sendNote(note, 100, 1);
+function holdCue(key, note, btn) {
+    if (heldCues.has(key)) return;
+    const output = currentOutput();
+    if (!output || output.state === 'disconnected') return;
+    // All cue pads use MIDI channel 1. Multiple gestures can hold the same note.
+    const cue = [...heldCues.values()].find(c => c.output === output && c.note === note);
+    if (cue) {
+        heldCues.set(key, cue);
+        return;
+    }
+    heldCues.set(key, { note, output, btn });
+    btn.classList.add('held');
+    sendMidi([0x90, note, 100], output);
+    log(`Cue ${note} · ${state.cueRecMode ? 'set' : 'recall'} requested`);
 
     // Flash animation
     btn.classList.remove('triggered');
@@ -525,6 +545,22 @@ function handleCueClick(note, btn) {
         // Recording a cue marker
         state.cues.add(note);
         btn.classList.add('set');
+        btn.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+}
+
+function releaseCue(key, send = true) {
+    const cue = heldCues.get(key);
+    if (!cue) return;
+    heldCues.delete(key);
+    if ([...heldCues.values()].includes(cue)) return;
+    cue.btn.classList.remove('held');
+    if (send) sendMidi([0x80, cue.note, 0], cue.output);
+}
+
+function releaseCues(output, send = true) {
+    for (const [key, cue] of heldCues) {
+        if (output === undefined || cue.output === output) releaseCue(key, send);
     }
 }
 
@@ -537,11 +573,7 @@ function clearAllCues() {
             btn.classList.remove('set');
         });
     }
-    log('UI cleared. To clear actual cues on TP-7: change track!');
-    // Save to localStorage
-    if (typeof saveControlState === 'function') {
-        saveControlState();
-    }
+    log('Cleared local cue markers');
 }
 
 // =====================================================================
@@ -552,60 +584,47 @@ async function initMIDI() {
     try {
         midiAccess = await navigator.requestMIDIAccess({ sysex: false });
         refreshOutputs();
-        midiAccess.onstatechange = (e) => {
-            refreshOutputs();
-            // Check if our connected device was disconnected
-            if (midiOutput && e.port.id === midiOutput.id && e.port.state === 'disconnected') {
-                midiOutput = null;
-                updateStatus('disconnected', 'TP-7 disconnected');
-                log('TP-7 disconnected');
-            }
-            autoConnectTP7();
-        };
+        midiAccess.onstatechange = refreshOutputs;
         log('MIDI access granted');
-        // Try auto-connect on init
-        autoConnectTP7();
     } catch (err) {
         log('MIDI access denied: ' + err.message);
         updateStatus('disconnected', 'MIDI Access Denied');
     }
 }
 
-function autoConnectTP7() {
-    if (midiOutput || connectionType === 'ble') return; // Already connected
-
-    for (const output of midiAccess.outputs.values()) {
-        if (output.name.toLowerCase().includes('tp-7')) {
-            midiOutput = output;
-            connectionType = 'usb';
-            // Update dropdown selection
-            document.getElementById('midi-output').value = output.id;
-            updateStatus('connected', `USB: ${output.name}`);
-            log(`Auto-connected to ${output.name}`);
-            sendAllState();
-            return;
-        }
-    }
-}
-
 function refreshOutputs() {
     const outSelect = document.getElementById('midi-output');
-    outSelect.innerHTML = '<option value="">Select MIDI Output...</option>';
-
     if (!midiAccess) return;
-
-    for (const output of midiAccess.outputs.values()) {
-        const option = document.createElement('option');
-        option.value = output.id;
-        option.textContent = output.name;
-        if (output.name.toLowerCase().includes('tp-7')) {
-            option.selected = true;
-        }
-        outSelect.appendChild(option);
+    const pendingId = outSelect.value;
+    const outputs = [...midiAccess.outputs.values()].filter(port => port.state !== 'disconnected');
+    if (midiOutput && !outputs.includes(midiOutput)) {
+        releaseCues(midiOutput, false);
+        midiOutput = null;
+        if (connectionType === 'usb') selectTransport(null);
+        updateStatus('disconnected', 'USB output disconnected');
+    }
+    outSelect.replaceChildren(new Option(outputs.length ? 'Select output' : 'No outputs', ''));
+    for (const output of outputs) {
+        const duplicate = outputs.some(other => other !== output && other.name === output.name);
+        const label = duplicate ? `${output.name} (${output.id})` : output.name || output.id;
+        outSelect.add(new Option(label, output.id));
+    }
+    outSelect.value = midiOutput?.id || pendingId;
+    if (!outSelect.value) outSelect.value = '';
+    if (midiOutput && connectionType === 'usb') {
+        updateStatus('connected', `USB: ${outSelect.selectedOptions[0].text}`);
+        return;
+    }
+    const recorders = outputs.filter(port => port.name?.toLowerCase().includes('tp-7'));
+    if (!connectionType && recorders.length === 1 && (!lastUsbId || recorders[0].id === lastUsbId)) {
+        outSelect.value = recorders[0].id;
+        connect({ automatic: true });
+    } else {
+        updateConnectButton();
     }
 }
 
-function connect() {
+function connect({ automatic = false } = {}) {
     const outSelect = document.getElementById('midi-output');
     const outputId = outSelect.value;
 
@@ -614,34 +633,38 @@ function connect() {
         return;
     }
 
-    midiOutput = midiAccess.outputs.get(outputId);
-
-    if (midiOutput) {
-        connectionType = 'usb';
-        updateStatus('connected', `USB: ${midiOutput.name}`);
-        log(`Connected to ${midiOutput.name}`);
-        sendAllState();
-    } else {
-        updateStatus('disconnected', 'Connection failed');
-        log('Failed to connect');
+    const output = midiAccess?.outputs.get(outputId);
+    if (!output || output.state === 'disconnected') {
+        refreshOutputs();
+        return;
     }
+    if (!automatic) usbChoiceVersion++;
+    if (connectionType === 'ble') disconnectBLE();
+    if (midiOutput !== output) releaseCues(midiOutput);
+    midiOutput = output;
+    lastUsbId = output.id;
+    selectTransport('usb');
+    outSelect.value = outputId;
+    const label = outSelect.selectedOptions[0].text;
+    updateStatus('connected', `USB: ${label}`);
+    log(`Connected to ${label}`);
 }
 
 function updateStatus(statusState, text) {
     const statusEl = document.getElementById('status');
     const statusText = document.getElementById('status-text');
-    const connectBtn = document.getElementById('connect-btn');
     statusEl.className = statusState;
     statusText.textContent = text;
+    updateConnectButton();
+}
 
-    // Disable connect button when connected
-    if (statusState === 'connected') {
-        connectBtn.disabled = true;
-        connectBtn.textContent = 'Connected';
-    } else {
-        connectBtn.disabled = false;
-        connectBtn.textContent = 'Connect';
-    }
+function updateConnectButton() {
+    const connectBtn = document.getElementById('connect-btn');
+    const selected = document.getElementById('midi-output').value;
+    const active = connectionType === 'usb' && midiOutput?.id === selected;
+    connectBtn.classList.toggle('connected', active);
+    connectBtn.disabled = !selected || active;
+    connectBtn.textContent = active ? 'Connected' : 'Connect';
 }
 
 // =====================================================================
@@ -654,11 +677,16 @@ async function connectBLE() {
         return;
     }
 
+    const button = document.getElementById('ble-connect-btn');
+    if (button.disabled || connectionType === 'ble') return;
+    button.disabled = true;
+    const choiceAtStart = usbChoiceVersion;
+    let device;
     try {
         updateBLEStatus('connecting', 'Scanning...');
         log('Scanning for BLE MIDI devices...');
 
-        bleDevice = await navigator.bluetooth.requestDevice({
+        device = await navigator.bluetooth.requestDevice({
             filters: [
                 { services: [BLE_MIDI_SERVICE] },
                 { namePrefix: 'TP-7' }
@@ -666,40 +694,70 @@ async function connectBLE() {
             optionalServices: [BLE_MIDI_SERVICE]
         });
 
-        bleDevice.addEventListener('gattserverdisconnected', onBLEDisconnected);
-
+        if (usbChoiceVersion !== choiceAtStart) return;
         updateBLEStatus('connecting', 'Connecting...');
-        const server = await bleDevice.gatt.connect();
+        const server = await device.gatt.connect();
+        if (usbChoiceVersion !== choiceAtStart) return;
 
         const service = await server.getPrimaryService(BLE_MIDI_SERVICE);
-        bleMidiCharacteristic = await service.getCharacteristic(BLE_MIDI_CHARACTERISTIC);
-
-        connectionType = 'ble';
+        if (usbChoiceVersion !== choiceAtStart) return;
+        const characteristic = await service.getCharacteristic(BLE_MIDI_CHARACTERISTIC);
+        if (usbChoiceVersion !== choiceAtStart) return;
+        bleDevice = device;
+        bleDevice.addEventListener('gattserverdisconnected', onBLEDisconnected);
+        releaseCues(currentOutput());
+        bleOutput = { characteristic, writes: Promise.resolve(), state: 'connected' };
+        selectTransport('ble');
+        updateStatus('disconnected', midiOutput ? 'USB on standby' : 'Disconnected');
         updateBLEStatus('connected', `BLE: ${bleDevice.name}`);
         log(`Connected to ${bleDevice.name} via Bluetooth`);
-        sendAllState();
 
         document.getElementById('ble-connect-btn').style.display = 'none';
         document.getElementById('ble-disconnect-btn').style.display = 'inline-block';
 
     } catch (err) {
+        if (usbChoiceVersion !== choiceAtStart) return;
+        if (bleDevice) disconnectBLE();
         console.error('BLE connection error:', err);
         updateBLEStatus('disconnected', 'Connection failed');
         log(`BLE Error: ${err.message}`);
+    } finally {
+        if (device !== bleDevice && device?.gatt.connected) device.gatt.disconnect();
+        if (usbChoiceVersion !== choiceAtStart) updateBLEStatus('disconnected', 'Disconnected');
+        button.disabled = false;
     }
 }
 
 function disconnectBLE() {
-    if (bleDevice && bleDevice.gatt.connected) {
-        bleDevice.gatt.disconnect();
-    }
+    const device = bleDevice;
+    const output = bleOutput;
+    if (output) releaseCues(output);
     onBLEDisconnected();
+    // Finish queued releases on the old characteristic before closing GATT.
+    (output?.writes || Promise.resolve()).then(() => {
+        if (output) output.state = 'disconnected';
+        if (bleDevice !== device && device?.gatt.connected) device.gatt.disconnect();
+    });
 }
 
-function onBLEDisconnected() {
-    bleMidiCharacteristic = null;
+function onBLEDisconnected(event) {
+    if (event && event.target !== bleDevice) return;
+    if (event && bleOutput) {
+        bleOutput.state = 'disconnected';
+        releaseCues(bleOutput, false);
+    }
+    bleDevice?.removeEventListener('gattserverdisconnected', onBLEDisconnected);
+    bleDevice = null;
+    bleOutput = null;
     if (connectionType === 'ble') {
-        connectionType = null;
+        if (midiOutput && midiOutput.state !== 'disconnected') {
+            selectTransport('usb');
+            refreshOutputs();
+        } else {
+            midiOutput = null;
+            selectTransport(null);
+            refreshOutputs();
+        }
     }
     updateBLEStatus('disconnected', 'Disconnected');
     log('BLE disconnected');
@@ -720,10 +778,13 @@ function updateBLEStatus(statusState, text) {
 // =====================================================================
 
 document.addEventListener('DOMContentLoaded', () => {
-    initMIDI();
+    showConnectionTab(!navigator.requestMIDIAccess && navigator.bluetooth ? 'ble' : 'usb');
+    updateConnectButton();
+    if (navigator.requestMIDIAccess) initMIDI();
     createChannelStrips();
     createGainControls();
     createCueButtons();
+    updateCueStatus();
 
     // Send All mixer values
     document.getElementById('mixer-send-all').addEventListener('click', () => {
@@ -748,7 +809,7 @@ document.addEventListener('DOMContentLoaded', () => {
             slider.value = MIDI.MAX;
             valueDisplay.textContent = '100%';
             muteBtn.classList.remove('active');
-            muteBtn.textContent = '🔇 Mute';
+            muteBtn.textContent = 'Mute';
             sendCC(TP7.CC_VOLUME, MIDI.MAX, ch);
             sendCC(TP7.CC_MUTE, MIDI.OFF, ch);
         });
@@ -757,63 +818,59 @@ document.addEventListener('DOMContentLoaded', () => {
 
     // Connection tabs
     document.querySelectorAll('.conn-tab').forEach(tab => {
-        tab.addEventListener('click', () => {
-            document.querySelectorAll('.conn-tab').forEach(t => t.classList.remove('active'));
-            tab.classList.add('active');
-            const tabName = tab.dataset.tab;
-            document.getElementById('usb-connection').style.display = tabName === 'usb' ? 'flex' : 'none';
-            document.getElementById('ble-connection').style.display = tabName === 'ble' ? 'flex' : 'none';
-        });
+        tab.addEventListener('click', () => showConnectionTab(tab.dataset.tab));
     });
 
     // USB Connection buttons
-    document.getElementById('connect-btn').addEventListener('click', connect);
-    document.getElementById('refresh-btn').addEventListener('click', refreshOutputs);
+    document.getElementById('connect-btn').addEventListener('click', () => connect());
+    document.getElementById('midi-output').addEventListener('change', updateConnectButton);
+    document.getElementById('refresh-btn').addEventListener('click', () => {
+        if (midiAccess) refreshOutputs();
+        else initMIDI();
+    });
 
     // BLE Connection buttons
     document.getElementById('ble-connect-btn').addEventListener('click', connectBLE);
     document.getElementById('ble-disconnect-btn').addEventListener('click', disconnectBLE);
 
-    // Playback mode checkbox - remaps button labels/icons and adds compensation
-    document.getElementById('playmode-comp').addEventListener('change', (e) => {
+    document.getElementById('playmode-comp').addEventListener('change', e => {
         updatePlaybackModeUI(e.target.checked);
-
-        // Set pitch based on mode AND current transport state
-        if (e.target.checked) {
-            // If current transport is "Play" (64), pitch stays 0, else +708
-            if (state.transport === TP7.SPEED_STOP) {
-                document.getElementById('pitch-bend').value = MIDI.MIN;
-                document.getElementById('pitch-manual').value = MIDI.MIN;
-                updatePitchDisplay(MIDI.MIN);
-                sendPitchBend(MIDI.MIN);
-            } else {
-                document.getElementById('pitch-bend').value = TP7.STOP_COMPENSATION_PITCH;
-                document.getElementById('pitch-manual').value = TP7.STOP_COMPENSATION_PITCH;
-                updatePitchDisplay(TP7.STOP_COMPENSATION_PITCH);
-                sendPitchBend(TP7.STOP_COMPENSATION_PITCH);
-            }
-        } else {
-            document.getElementById('pitch-bend').value = MIDI.MIN;
-            document.getElementById('pitch-manual').value = MIDI.MIN;
-            updatePitchDisplay(MIDI.MIN);
-            sendPitchBend(MIDI.MIN);
-        }
+        updateTransportState(state.transport);
+        sendPitchBend(transportPitch(state.transport));
     });
 
     function updatePlaybackModeUI(playbackMode) {
-        // Update button labels and icons
-        document.querySelector('#btn-rew .label').textContent = playbackMode ? 'Stop' : 'Rew';
-        document.querySelector('#btn-rew .icon').textContent = playbackMode ? '⏹️' : '◀️';
-        document.querySelector('#btn-stop .label').textContent = playbackMode ? 'Play' : 'Stop';
-        document.querySelector('#btn-stop .icon').textContent = playbackMode ? '▶️' : '⏹️';
-        document.querySelector('#btn-play .label').textContent = playbackMode ? 'x2' : 'Play';
-        document.querySelector('#btn-play .icon').textContent = playbackMode ? '⏩' : '▶️';
+        function setButton(id, icon, label) {
+            const button = document.getElementById(id);
+            button.querySelector('use').setAttribute('href', '#' + icon);
+            button.title = label;
+            button.setAttribute('aria-label', label);
+        }
+        document.getElementById('playmode-help').textContent = playbackMode
+            ? 'Use after Play or a cue. Stop holds the tape. Press Stop on the TP-7 before switching this off.'
+            : '0 releases the rocker. If the tape keeps playing, turn this on or press Stop on the TP-7.';
+        document.getElementById('btn-play').classList.toggle('is-double', playbackMode);
+        setButton('btn-rew', playbackMode ? 'stop' : 'rew', playbackMode ? 'Stop' : 'Rewind');
+        setButton('btn-stop', playbackMode ? 'play' : 'stop', playbackMode ? 'Play' : 'Stop');
+        setButton('btn-play', playbackMode ? 'fast-fwd' : 'play', playbackMode ? 'Double speed' : 'Play');
+        // During playback the rocker is relative. Only pitch controls specify a rate.
+        const labels = { 56: 'Rev', 60: 'Stop', 64: 'Play', 68: 'Fwd', 72: 'Fwd+' };
+        document.querySelectorAll('#section-rocker [data-val]').forEach(button => {
+            const value = Number(button.dataset.val);
+            const offset = (value - TP7.SPEED_STOP) / 4;
+            const normal = offset === 0 ? '0' : (offset > 0 ? '+' : '') + offset + 'x';
+            button.textContent = !playbackMode ? normal
+                : button.matches('.rocker-preset') ? labels[value] : value;
+        });
     }
 
-    // Transport buttons
     document.querySelectorAll('.transport-btn[data-speed]').forEach(btn => {
         btn.addEventListener('click', () => {
-            setTransport(parseInt(btn.dataset.speed));
+            if (btn.id === 'btn-play' && inPlaybackMode()) {
+                setPitch(selectedPitch() === MIDI.PITCH_MAX ? 0 : MIDI.PITCH_MAX);
+            } else {
+                setTransport(Number(btn.dataset.speed));
+            }
         });
     });
 
@@ -823,62 +880,39 @@ document.addEventListener('DOMContentLoaded', () => {
         setTransport(sliderToCC(parseFloat(speedSlider.value)));
     });
 
-    // Speed slider markers (old class, keeping for compatibility)
-    document.querySelectorAll('.slider-markers span').forEach(marker => {
+    for (const marker of document.querySelectorAll('#rocker-scale button')) {
+        marker.style.left = ccToSlider(Number(marker.dataset.val)) + '%';
         marker.addEventListener('click', () => {
             setTransport(parseInt(marker.dataset.val));
         });
-    });
-
-    // Rocker scale labels (new clickable scale with ticks)
-    document.querySelectorAll('#section-rocker .scale-with-ticks span[data-val]').forEach(marker => {
-        marker.addEventListener('click', () => {
-            setTransport(parseInt(marker.dataset.val));
-        });
-    });
+    }
 
     // Pitch bend / Speed modifier
     const pitchSlider = document.getElementById('pitch-bend');
 
-    function setPitch(pitch) {
-        pitch = Math.max(MIDI.PITCH_MIN, Math.min(MIDI.PITCH_MAX, pitch));
-        pitchSlider.value = pitch;
-        document.getElementById('pitch-manual').value = pitch;
+    function setPitch(pitch, preset = true) {
         updatePitchDisplay(pitch);
-        sendPitchBend(pitch);
-        // Update button active states
-        document.querySelectorAll('.pitch-preset').forEach(btn => {
-            const btnPitch = parseInt(btn.dataset.pitch);
-            btn.classList.toggle('active', btnPitch === pitch);
-        });
-        // Note: playback mode stays on even if pitch is changed manually
+        // Never undo the compensated stop just because a speed was selected.
+        if (inPlaybackMode() && state.transport === TP7.SPEED_REW_1X) return;
+        // Presets also release any rocker movement, even if the local display is stale.
+        if (inPlaybackMode() && (preset || state.transport !== TP7.SPEED_STOP)) {
+            setTransport(TP7.SPEED_STOP);
+        } else {
+            sendPitchBend(pitch);
+        }
     }
 
-    pitchSlider.addEventListener('input', () => {
-        setPitch(parseInt(pitchSlider.value));
-    });
-
-    // Pitch preset buttons
-    document.querySelectorAll('.pitch-preset').forEach(btn => {
-        btn.addEventListener('click', () => {
-            document.querySelectorAll('.pitch-preset').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
-            setPitch(parseInt(btn.dataset.pitch));
-        });
+    pitchSlider.addEventListener('input', () => setPitch(pitchSlider.valueAsNumber, false));
+    document.querySelectorAll('[data-pitch]').forEach(btn => {
+        btn.addEventListener('click', () => setPitch(Number(btn.dataset.pitch)));
     });
 
     // Rocker preset buttons
     document.querySelectorAll('.rocker-preset').forEach(btn => {
         btn.addEventListener('click', () => {
-            document.querySelectorAll('.rocker-preset').forEach(b => b.classList.remove('active'));
-            btn.classList.add('active');
             setTransport(parseInt(btn.dataset.val));
         });
     });
-
-    // Set default active buttons
-    document.querySelector('.pitch-preset[data-pitch="0"]')?.classList.add('active');
-    document.querySelector('.rocker-preset[data-val="64"]')?.classList.add('active');
 
     // Manual pitch input
     document.getElementById('pitch-manual-apply').addEventListener('click', () => {
@@ -908,16 +942,6 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    // Pitch scale markers
-    document.querySelectorAll('.pitch-scale span').forEach(marker => {
-        marker.addEventListener('click', () => {
-            setPitch(parseInt(marker.dataset.pitch));
-        });
-    });
-
-    // Initialize display
-    updatePitchDisplay(0);
-
     // Loop mode buttons
     document.getElementById('loop-off').addEventListener('click', () => handleLoopClick(0));
     document.getElementById('loop-in').addEventListener('click', () => handleLoopClick(1));
@@ -927,41 +951,52 @@ document.addEventListener('DOMContentLoaded', () => {
     const cueRecOff = document.getElementById('cue-rec-off');
     const cueRecOn = document.getElementById('cue-rec-on');
 
-    cueRecOff.addEventListener('click', () => {
-        state.cueRecMode = false;
-        cueRecOff.classList.add('active');
-        cueRecOn.classList.remove('active', 'rec-active');
-        sendCC(TP7.CC_CUE_REC, MIDI.OFF);
-    });
-
-    cueRecOn.addEventListener('click', () => {
-        state.cueRecMode = true;
-        cueRecOn.classList.add('active', 'rec-active');
-        cueRecOff.classList.remove('active');
-        sendCC(TP7.CC_CUE_REC, MIDI.ON);
-    });
+    function setCueRecMode(enabled) {
+        if (!currentOutput()) return;
+        state.cueRecMode = enabled;
+        updateCueStatus();
+        cueRecOff.classList.toggle('active', !enabled);
+        cueRecOn.classList.toggle('active', enabled);
+        cueRecOn.classList.toggle('rec-active', enabled);
+        cueRecOn.setAttribute('aria-pressed', enabled);
+        cueRecOff.setAttribute('aria-pressed', !enabled);
+        sendCC(TP7.CC_CUE_REC, enabled ? MIDI.ON : MIDI.OFF);
+    }
+    cueRecOff.addEventListener('click', () => setCueRecMode(false));
+    cueRecOn.addEventListener('click', () => setCueRecMode(true));
 
     // Clear cues
     document.getElementById('cue-clear-all').addEventListener('click', () => {
         clearAllCues();
+        saveControlState();
     });
 
     // Cue count control
     document.getElementById('cue-count-apply').addEventListener('click', () => {
         const input = document.getElementById('cue-count');
-        let count = parseInt(input.value);
+        if (!Number.isFinite(input.valueAsNumber)) {
+            input.value = state.cueCount;
+            return;
+        }
+        let count = input.valueAsNumber;
         // Round to nearest multiple of CUE_STEP
         count = Math.round(count / TP7.CUE_STEP) * TP7.CUE_STEP;
         count = Math.max(TP7.CUE_MIN, Math.min(TP7.CUE_MAX, count));
         input.value = count;
         state.cueCount = count;
         createCueButtons();
+        saveControlState();
         log(`Cue count set to ${count}`);
     });
 
+    document.getElementById('cue-count').addEventListener('keydown', event => {
+        if (event.key === 'Enter') document.getElementById('cue-count-apply').click();
+    });
+
     // Initialize states
-    updateTransportState(TP7.SPEED_STOP);
-    updateLoopState('off');
+    updatePlaybackModeUI(false);
+    updatePitchDisplay(0);
+    updateLoopState('unknown');
 
     // Edit Layout Mode
     const editToggle = document.getElementById('edit-layout-toggle');
@@ -970,7 +1005,10 @@ document.addEventListener('DOMContentLoaded', () => {
     editToggle.addEventListener('click', () => {
         editMode = !editMode;
         editToggle.classList.toggle('active', editMode);
-        editToggle.textContent = editMode ? 'Done Editing' : '✏️ Layout';
+        editToggle.querySelector('span').textContent = editMode ? 'Done' : 'Layout';
+        editToggle.setAttribute('aria-pressed', editMode);
+        document.getElementById('app').classList.toggle('editing', editMode);
+        if (editMode) releaseCues();
         toggleDraggable(editMode);
     });
 
@@ -1000,6 +1038,9 @@ document.addEventListener('DOMContentLoaded', () => {
                         <button class="move-btn move-down" title="Move down">▼</button>
                         <span class="drag-handle">⋮⋮</span>
                     `;
+                    const name = section.querySelector('h2').firstChild.textContent.trim();
+                    controls.querySelector('.move-up').setAttribute('aria-label', `Move ${name} up`);
+                    controls.querySelector('.move-down').setAttribute('aria-label', `Move ${name} down`);
                     section.appendChild(controls);
 
                     controls.querySelector('.move-up').addEventListener('click', (e) => {
@@ -1123,11 +1164,10 @@ document.addEventListener('DOMContentLoaded', () => {
     function saveControlState() {
         const controlState = {
             transport: state.transport,
-            loopState: state.loopState,
-            cueRecMode: state.cueRecMode,
             cues: Array.from(state.cues),
             cueCount: state.cueCount,
-            pitchBend: parseInt(document.getElementById('pitch-bend').value),
+            pitchBend: selectedPitch(),
+            pitchSelected: true,
             playmodeComp: document.getElementById('playmode-comp').checked,
             mixerVolumes: [],
             mixerMutes: [],
@@ -1165,39 +1205,17 @@ document.addEventListener('DOMContentLoaded', () => {
             if (controlState.cues) {
                 state.cues = new Set(controlState.cues);
             }
+            // Recreate cue buttons with restored count and cues
+            createCueButtons();
 
-            // Restore pitch bend
-            if (controlState.pitchBend !== undefined) {
-                document.getElementById('pitch-bend').value = controlState.pitchBend;
-                updatePitchDisplay(controlState.pitchBend);
-            }
-
-            // Restore transport
-            if (controlState.transport !== undefined) {
-                updateTransportState(controlState.transport);
-            }
-
-            // Restore loop state
-            if (controlState.loopState) {
-                updateLoopState(controlState.loopState);
-            }
-
-            // Restore cue rec mode
-            if (controlState.cueRecMode) {
-                state.cueRecMode = true;
-                document.getElementById('cue-rec-on').classList.add('active', 'rec-active');
-                document.getElementById('cue-rec-off').classList.remove('active');
-            }
-
-            // Restore playback mode
-            if (controlState.playmodeComp !== undefined) {
-                document.getElementById('playmode-comp').checked = controlState.playmodeComp;
-                if (controlState.playmodeComp) {
-                    updatePlaybackModeUI(true);
-                    document.getElementById('pitch-bend').value = TP7.STOP_COMPENSATION_PITCH;
-                    updatePitchDisplay(TP7.STOP_COMPENSATION_PITCH);
-                }
-            }
+            // Restore the selected speed without sending the temporary stop bend.
+            const playback = !!controlState.playmodeComp;
+            document.getElementById('playmode-comp').checked = playback;
+            updatePlaybackModeUI(playback);
+            state.transport = controlState.transport ?? TP7.SPEED_STOP;
+            const legacyStop = playback && state.transport !== TP7.SPEED_STOP &&
+                controlState.pitchBend === TP7.STOP_COMPENSATION_PITCH && !controlState.pitchSelected;
+            updatePitchDisplay(legacyStop ? 0 : (controlState.pitchBend ?? 0));
 
             // Restore mixer (elements created by createChannelStrips before this runs)
             if (controlState.mixerVolumes) {
@@ -1212,7 +1230,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (controlState.mixerMutes && controlState.mixerMutes[i]) {
                         const muteBtn = strip.querySelector('.mute-btn');
                         muteBtn.classList.add('active');
-                        muteBtn.textContent = '🔊 Unmute';
+                        muteBtn.textContent = 'Unmute';
                     }
                 });
             }
@@ -1244,13 +1262,15 @@ document.addEventListener('DOMContentLoaded', () => {
         };
 
         // Listen for changes
+        document.querySelectorAll('.transport-btn, .rocker-preset, .pitch-preset, .scale-with-ticks button, .gain-buttons button, .manual-input button, #mixer-reset').forEach(btn =>
+            btn.addEventListener('click', debouncedSave));
         document.getElementById('pitch-bend').addEventListener('input', debouncedSave);
         document.getElementById('speed-slider').addEventListener('input', debouncedSave);
         document.getElementById('channel-strips').addEventListener('input', debouncedSave);
         document.getElementById('channel-strips').addEventListener('click', debouncedSave);
         document.getElementById('gain-controls').addEventListener('input', debouncedSave);
         document.getElementById('loop-toggle').addEventListener('click', debouncedSave);
-        document.getElementById('cue-grid').addEventListener('click', debouncedSave);
+        document.getElementById('cue-grid').addEventListener('input', debouncedSave);
         document.getElementById('cue-count').addEventListener('change', debouncedSave);
         document.getElementById('playmode-comp').addEventListener('change', debouncedSave);
     }
@@ -1260,55 +1280,52 @@ document.addEventListener('DOMContentLoaded', () => {
     loadControlState();
     setupAutoSave();
 
-    // Hotkey popup
+    // Native modal focus and Escape handling keep the shortcut list self-contained.
+    const hotkeys = document.getElementById('hotkey-popup');
     document.getElementById('hotkey-btn').addEventListener('click', () => {
-        document.getElementById('hotkey-popup').style.display = 'flex';
+        releaseCues();
+        hotkeys.showModal();
     });
-    document.getElementById('hotkey-close').addEventListener('click', () => {
-        document.getElementById('hotkey-popup').style.display = 'none';
+    document.getElementById('hotkey-close').addEventListener('click', () => hotkeys.close());
+    hotkeys.addEventListener('click', event => {
+        if (event.target === hotkeys) hotkeys.close();
     });
-    document.getElementById('hotkey-popup').addEventListener('click', (e) => {
-        if (e.target.id === 'hotkey-popup') {
-            document.getElementById('hotkey-popup').style.display = 'none';
-        }
+
+    // Pointer users can resume transport shortcuts immediately after toggling a checkbox.
+    document.querySelectorAll('#app input[type="checkbox"]').forEach(box => {
+        box.addEventListener('click', event => {
+            if (event.detail > 0) box.blur();
+        });
     });
 
     // Keyboard bindings
     document.addEventListener('keydown', (e) => {
         // Ignore if typing in an input
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA') return;
+        if (e.target.matches('input:not([type="range"]), textarea, select, [contenteditable]') || e.ctrlKey || e.altKey || e.metaKey) return;
 
-        // Close popup on Escape
-        if (e.key === 'Escape') {
-            document.getElementById('hotkey-popup').style.display = 'none';
-            return;
-        }
+        if (hotkeys.open || editMode) return;
 
         // Number keys map directly: 1->1, 2->2, ..., 9->9, 0->0
         // Backtick ` also maps to 0 (convenient for Mac)
-        if (e.key >= '1' && e.key <= '9') {
-            triggerCueByKeyboard(parseInt(e.key));
-            e.preventDefault();
-        } else if (e.key === '0' || e.key === '`') {
-            triggerCueByKeyboard(0);
+        const pad = e.target.closest('.cue-btn');
+        if (/^[0-9`]$/.test(e.key) || (pad && (e.key === ' ' || e.key === 'Enter'))) {
+            const note = pad && (e.key === ' ' || e.key === 'Enter') ? Number(pad.dataset.note)
+                : e.key === '`' ? 0 : Number(e.key);
+            const button = document.querySelector(`.cue-btn[data-note="${note}"]`);
+            if (button && !e.repeat) holdCue(e.code || e.key, note, button);
             e.preventDefault();
         }
         // Transport shortcuts
         else if (e.key === ' ') { // Space = Play/Stop toggle
-            if (state.transport === TP7.SPEED_STOP) {
-                setTransport(TP7.SPEED_FWD_1X);
-            } else {
-                setTransport(TP7.SPEED_STOP);
-            }
+            const playback = document.getElementById('playmode-comp').checked;
+            const stop = playback ? TP7.SPEED_REW_1X : TP7.SPEED_STOP;
+            const play = playback ? TP7.SPEED_STOP : TP7.SPEED_FWD_1X;
+            if (!e.repeat) setTransport(state.transport === stop ? play : stop);
             e.preventDefault();
         }
         // Cue Rec toggle
         else if (e.key === 'c' || e.key === 'C') {
-            state.cueRecMode = !state.cueRecMode;
-            document.getElementById('cue-rec-on').classList.toggle('active', state.cueRecMode);
-            document.getElementById('cue-rec-on').classList.toggle('rec-active', state.cueRecMode);
-            document.getElementById('cue-rec-off').classList.toggle('active', !state.cueRecMode);
-            sendCC(TP7.CC_CUE_REC, state.cueRecMode ? MIDI.ON : MIDI.OFF);
+            if (!e.repeat) setCueRecMode(!state.cueRecMode);
             e.preventDefault();
         }
         // Loop controls
@@ -1324,13 +1341,12 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     });
 
-    function triggerCueByKeyboard(cueNum) {
-        if (cueNum >= state.cueCount) return;
-        const btn = document.querySelector(`.cue-btn[data-note="${cueNum}"]`);
-        if (btn) {
-            handleCueClick(cueNum, btn);
-        }
-    }
+    document.addEventListener('keyup', event => releaseCue(event.code || event.key));
+    window.addEventListener('blur', () => releaseCues());
+    window.addEventListener('pagehide', () => releaseCues());
+    document.addEventListener('visibilitychange', () => {
+        if (document.hidden) releaseCues();
+    });
 
     // =====================================================================
     // Dismissible Boxes

@@ -125,7 +125,7 @@ This applies when:
 
 **Cue Range:** 0 (C#1) to 127 (G9)
 
-**⚠️ No MIDI way to clear cue markers!** To clear cues on TP-7, you must change the track manually on the device.
+**Clear dots** removes the browser’s local cue dots. On the recorder, hold Record and press minus to delete the current cue, or hold both to delete all cues. [Cue controls](docs/MANUAL.md#cue)
 
 ---
 
